@@ -62,7 +62,8 @@ class BitStream:
 def schedule_to_bits(sched: Schedule, baud: int = BAUD, stop_bits: int = 1,
                      tail_secs: float = 0.0, lead_cells: int = 4) -> BitStream:
     """`lead_cells` of idle always go first: a receiver needs to see the line
-    idle (and some edges) before a start bit, so a byte can't start at t=0."""
+    idle (and some edges) before a start bit, so a byte can't start at t=0.
+    At least as many go last, so the final stop bit gets its closing edge."""
     chunks: list[np.ndarray] = []
     cursor = 0
     byte_times = []
@@ -104,7 +105,9 @@ def schedule_to_bits(sched: Schedule, baud: int = BAUD, stop_bits: int = 1,
             cursor += n * frame_len
         else:
             raise ValueError(op)
-    idle_cells(int(round(tail_secs * baud)))
+    # same at the end: a stop bit is only seen once the next cell's edge comes,
+    # so a byte right at the end of the file would be lost without some idle
+    idle_cells(max(lead_cells, int(round(tail_secs * baud))))
     bits = np.concatenate(chunks) if chunks else np.ones(0, dtype=np.uint8)
     return BitStream(bits, byte_times, late, max_late)
 

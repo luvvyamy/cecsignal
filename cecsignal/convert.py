@@ -1,4 +1,7 @@
-"""High level conversions: .cshw frames <-> Cyberstar sync-data audio."""
+"""High level conversions: showtape frames <-> Cyberstar sync-data audio.
+
+system = 'cyberamic' (.cshw, 68HC11 Cyberstar 1.6/1.7) or '3stage' (.rshw,
+6502 3-Stage Cyberstar; see threestage.py)."""
 
 from __future__ import annotations
 
@@ -10,7 +13,9 @@ import numpy as np
 
 from . import modem
 from .cshw import ShowFile
-from .firmware import Cyberstar, Encoder, Event, PlanStats, sanitize_text
+from . import threestage
+from .firmware import TEXT_LEN, Cyberstar, Encoder, Event, PlanStats, sanitize_text
+from .threestage import ThreeStage, ThreeStageEncoder
 from .wavio import WavWriter, read_wav, WavError
 
 
@@ -22,11 +27,15 @@ def _noop(msg: str) -> None:
 # frames -> sync data
 # ---------------------------------------------------------------------------
 
+SYSTEMS = ("cyberamic", "3stage")
+
+
 @dataclass
 class EncodeOptions:
+    system: str = "cyberamic"
     mode: str = "r12"
     rom: str = "1.7"
-    tape_code: str = "A900"           # sent as $$<code> before $$S ('' to skip)
+    tape_code: str = "A900"           # cyberamic: $$<code> before $$S; 3stage: $$<c0> + <rest> after $$S
     title1: str = "CEC CUSTOM"
     title2: str = "SHOW"
     end_text: str = "INTERMEDIO"
@@ -37,6 +46,11 @@ class EncodeOptions:
     end_len: float = 8.0
     stop_bits: int = 1
     drive_dimmer: bool = False        # let the show drive Helen.Dimmer (firmware owns it)
+    start_ack_gap: float = 0.1        # 3stage: idle after $$S so the main loop runs it before $$A arrives
+
+    @property
+    def text_len(self) -> int:
+        return threestage.TEXT_LEN if self.system == "3stage" else TEXT_LEN
 
 
 def _command_ops(sched: modem.Schedule, cmd: str, opt: EncodeOptions, warn):
@@ -51,9 +65,10 @@ def _text_ops(sched: modem.Schedule, line: int, text: str, opt: EncodeOptions, w
     # give the main loop time to pick up the command and start listening
     # before the first character arrives (L8D42 clears SYNCBYTE first)
     sched.idle(opt.text_gap)
-    body = sanitize_text(text, warn)
-    # the firmware stops after 14 chars by eating the 15th byte; a '$' ends it
-    # earlier. Either way the byte is gone, so always send '$'.
+    body = sanitize_text(text, warn, opt.text_len)
+    # the firmware stops after 14 (cyberamic) / 16 (3stage) chars by eating
+    # the next byte; a '$' ends it earlier. Either way the byte is gone, so
+    # always send '$'.
     sched.send(body + b"$")
     sched.idle(opt.cmd_gap)
 
@@ -61,6 +76,21 @@ def _text_ops(sched: modem.Schedule, line: int, text: str, opt: EncodeOptions, w
 def start_schedule(opt: EncodeOptions, warn=_noop) -> modem.Schedule:
     s = modem.Schedule()
     s.idle(opt.lead_in)
+    if opt.system == "3stage":
+        # [$CE64] $$S runs the tape check [$E1A1]: it waits for $$A/$$K, then
+        # takes the next 3 bytes as the tape code ('9..' always passes).
+        # The gaps let the main loop pick up S (A would overwrite it in $40)
+        # and finish printing '*' before the code bytes come ($E1F5 clears $41).
+        s.send(b"$$S")
+        s.idle(opt.start_ack_gap)
+        code = opt.tape_code or "A900"
+        s.send(b"$$" + code[:1].encode("ascii"))
+        s.idle(opt.text_gap)
+        s.send(code[1:].encode("ascii"))
+        s.idle(opt.cmd_gap)
+        _text_ops(s, 1, opt.title1, opt, warn)
+        _text_ops(s, 2, opt.title2, opt, warn)
+        return s
     if opt.tape_code:
         _command_ops(s, opt.tape_code, opt, warn)
     _command_ops(s, "S", opt, warn)
@@ -72,13 +102,19 @@ def start_schedule(opt: EncodeOptions, warn=_noop) -> modem.Schedule:
 def end_schedule(opt: EncodeOptions, warn=_noop) -> modem.Schedule:
     s = modem.Schedule()
     s.idle(opt.cmd_gap)
+    if opt.system == "3stage":
+        # text first: on 3-Stage the text reader turns movement back ON [$D02B],
+        # and $$M is "movement on", so neither may come after $$E
+        _text_ops(s, 1, opt.end_text, opt, warn)
+        _command_ops(s, "E", opt, warn)
+        return s
     _command_ops(s, "E", opt, warn)
     _command_ops(s, "M", opt, warn)
     _text_ops(s, 1, opt.end_text, opt, warn)
     return s
 
 
-def _run_schedule_through(sim: Cyberstar, sched: modem.Schedule):
+def _run_schedule_through(sim, sched: modem.Schedule):
     for op, arg in sched.ops:
         if op == "bytes":
             sim.feed_bytes(arg)
@@ -92,12 +128,16 @@ class EncodeResult:
     frames: int = 0
     fps: float = 60.0
     clipped: int = 0
+    unknown_bits: dict = field(default_factory=dict)   # 3stage: bits with no header/channel
 
 
 def encode_frames(frames, fps: float, opt: EncodeOptions, include_start: bool, warn=_noop):
     """Plan the bytes for every frame. Returns (frame_schedule, encoder)."""
-    owned = () if opt.drive_dimmer else ((4, 0x0100),)
-    enc = Encoder(opt.mode, opt.rom, owned=owned)
+    if opt.system == "3stage":
+        enc = ThreeStageEncoder()
+    else:
+        owned = () if opt.drive_dimmer else ((4, 0x0100),)
+        enc = Encoder(opt.mode, opt.rom, owned=owned)
     sim = enc.sim
     if include_start:
         # the start sequence plays right before the show: run it through the
@@ -107,8 +147,9 @@ def encode_frames(frames, fps: float, opt: EncodeOptions, include_start: bool, w
         if not sim.moveena:
             warn("start sequence didn't enable movement?!")
     sched = modem.Schedule()
+    three = opt.system == "3stage"
     for f, mask in enumerate(frames):
-        data = enc.frame_bytes(mask)
+        data = enc.frame_bytes(mask, f / fps) if three else enc.frame_bytes(mask)
         if data:
             sched.at(f / fps)
             sched.send(data)
@@ -195,6 +236,7 @@ def show_to_signal_wav(show: ShowFile, out_base, opt: EncodeOptions, *, sample_r
     include_start = layout != "none"
     frame_sched, enc = encode_frames(frames, fps, opt, include_start, warn)
     res.stats = enc.stats
+    res.unknown_bits = getattr(enc, "unknown_bits", {})
 
     if layout == "inline":
         start = start_schedule(opt, warn)
@@ -271,26 +313,33 @@ def pick_channel(wav, warn=_noop, probe_secs: float = 30.0) -> int:
 
 def decode_signal_wav(path, *, mode: str = "auto", rom: str = "1.7", channel: int | None = None,
                       fps: float = 60.0, offset: float = 0.0, n_frames: int | None = None,
-                      movement: str = "auto", hysteresis: float = 0.15, warn=_noop) -> DecodeResult:
+                      movement: str = "auto", hysteresis: float = 0.15, system: str = "cyberamic",
+                      curtains: str = "latch", warn=_noop) -> DecodeResult:
     wav = read_wav(path)
     ch = pick_channel(wav, warn) if channel is None else channel
     st = modem.DemodStats()
     decoded = modem.demodulate(wav.channel(ch), wav.sample_rate, hysteresis_ratio=hysteresis, stats=st)
 
+    three = system == "3stage"
     # first pass: look for $$S and for CNR-only codes
-    probe = Cyberstar("r12", rom, movement_enabled=True)
+    probe = ThreeStage(True) if three else Cyberstar("r12", rom, movement_enabled=True)
     for b in decoded:
         probe.feed(b.value, b.t)
     cnr_evidence = probe.cnr_only_pairs
     has_start = any(e.kind == "command" and e.data["cmd"] == "S" for e in probe.events)
-    if mode == "auto":
+    if three:
+        mode = "3stage"
+    elif mode == "auto":
         mode = "cnr" if cnr_evidence else "r12"
     if movement == "auto":
         start_enabled = not has_start
     else:
         start_enabled = movement == "on"
 
-    sim = Cyberstar(mode, rom, movement_enabled=start_enabled)
+    if three:
+        sim = ThreeStage(start_enabled, curtains=curtains)
+    else:
+        sim = Cyberstar(mode, rom, movement_enabled=start_enabled)
     total = n_frames if n_frames is not None else int(math.ceil(wav.duration * fps))
     frames = []
     i = 0
@@ -300,7 +349,7 @@ def decode_signal_wav(path, *, mode: str = "auto", rom: str = "1.7", channel: in
         while i < nb and decoded[i].t - offset < t_end:
             sim.feed(decoded[i].value, decoded[i].t - offset)
             i += 1
-        frames.append(sim.frame_mask())
+        frames.append(sim.frame_mask(t_end) if three else sim.frame_mask())
     # anything after the last frame still counts for events
     while i < nb:
         sim.feed(decoded[i].value, decoded[i].t - offset)

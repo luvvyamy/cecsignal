@@ -344,3 +344,120 @@ class TestFiles(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# ---------------------------------------------------------------------------
+# 3-Stage
+# ---------------------------------------------------------------------------
+
+from cecsignal import threestage as ts  # noqa: E402
+from cecsignal.threestage import ThreeStage, ThreeStageEncoder  # noqa: E402
+
+
+class TestThreeStage(unittest.TestCase):
+    def test_output_index(self):
+        # checked against the EPROM's diagnostics menu
+        self.assertEqual(ts.output_index(1, ord("O")), 0x10)   # Chuck mouth
+        self.assertEqual(ts.output_index(2, ord("R")), 0x2D)   # Pasqually mouth
+        self.assertEqual(ts.output_index(6, ord("M")), 0xB2)   # Helen mouth
+        self.assertEqual(ts.output_index(1, ord("\\")), 0x03)  # Pasqually spot (PDF typo '/')
+        self.assertEqual(ts.BY_BIT[1].name, "Mouth")
+        self.assertEqual(ts.BY_BIT[150 + 35].name, "Mouth")    # Helen, bottom drawer
+
+    def test_parser_and_commands(self):
+        s = ThreeStage(movement_enabled=False)
+        s.feed_bytes(b"\x31O")
+        self.assertEqual(s.frame_mask(), 0)                     # movement off
+        s.feed_bytes(b"$$S")
+        s.feed_bytes(b"\x31O")
+        self.assertEqual(s.frame_mask(), 0)                     # still in the tape check
+        s.feed_bytes(b"$$A900")
+        self.assertTrue(s.moveena)
+        s.feed_bytes(b"\x31O\x3bM")                             # Chuck mouth, Helen mouth
+        self.assertEqual(s.frame_mask(), (1 << 1) | (1 << 185))
+        s.feed_bytes(b"\x30O")
+        self.assertEqual(s.frame_mask(), 1 << 185)
+        s.feed_bytes(b"$$E")
+        self.assertEqual((s.frame_mask(), s.moveena), (0, False))
+        s.feed_bytes(b"$$M")                                    # 3-Stage: M = movement ON
+        self.assertTrue(s.moveena)
+
+    def test_text_turns_movement_on(self):
+        s = ThreeStage(movement_enabled=False)
+        s.feed_bytes(b"$$1ABCDEFGHIJKLMNOPQR$")
+        lcd = [e.data["text"] for e in s.events if e.kind == "lcd"]
+        self.assertEqual(lcd, ["ABCDEFGHIJKLMNOP"])             # 16 chars, Q eaten
+        self.assertTrue(s.moveena)
+
+    def test_curtains(self):
+        s = ThreeStage(curtains="pulse")
+        s.feed(0x31, 1.0)
+        s.feed(ord("T"), 1.0)                                    # CS close
+        self.assertTrue(s.frame_mask(1.1) >> 92 & 1)
+        self.assertFalse(s.frame_mask(1.0 + ts.CURTAIN_SECS + 0.01) >> 92 & 1)
+        s.feed(0x30, 2.0)
+        s.feed(ord("T"), 2.0)                                    # off: ignored
+        lat = ThreeStage(curtains="latch")
+        lat.feed_bytes(b"\x31T")
+        self.assertTrue(lat.frame_mask(99.0) >> 92 & 1)
+        lat.feed_bytes(b"\x31U")                                 # CS open releases CS close
+        m = lat.frame_mask(99.0)
+        self.assertEqual((m >> 92 & 1, m >> 91 & 1), (0, 1))
+
+    def test_roundtrip(self):
+        rnd = random.Random(11)
+        plain = [o.bit for o in ts.OUTPUTS if o.x not in ts.CURTAIN_X]
+        cur, frames = 0, []
+        for _ in range(600):
+            for _ in range(rnd.randint(0, 3)):
+                cur ^= 1 << rnd.choice(plain)
+            frames.append(cur)
+        enc = ThreeStageEncoder()
+        sched = modem.Schedule()
+        for f, m in enumerate(frames):
+            data = enc.frame_bytes(m, f / 60)
+            if data:
+                sched.at(f / 60).send(data)
+        sched.at(len(frames) / 60)
+        self.assertEqual(enc.stats.unreachable_bits, 0)
+        bits = modem.schedule_to_bits(sched)
+        x = np.concatenate(list(modem.render_biphase(bits.bits, 48000)))
+        got = modem.demodulate(x, 48000)
+        sim, out, i = ThreeStage(), [], 0
+        for f in range(len(frames)):
+            while i < len(got) and got[i].t < (f + 1) / 60:
+                sim.feed(got[i].value, got[i].t)
+                i += 1
+            out.append(sim.frame_mask((f + 1) / 60))
+        self.assertEqual(out, frames)
+
+    def test_full_pipeline(self):
+        rnd = random.Random(12)
+        plain = [o.bit for o in ts.OUTPUTS if o.x not in ts.CURTAIN_X]
+        cur, frames = 0, []
+        for f in range(240):
+            if f % 7 == 0:
+                cur ^= 1 << rnd.choice(plain)
+            frames.append(cur | ((1 << 92) if 60 <= f < 200 else 0))  # CS close held
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            (d / "s.rshw").write_bytes(make_cshw(list(signal_from_frames(frames)), make_wav_bytes(4.0, 48000)))
+            opt = EncodeOptions(system="3stage", title1="3 STAGE", title2="CUSTOM SHOW OK!!")
+            res = show_to_signal_wav(ShowFile.load(d / "s.rshw"), d / "o", opt, layout="inline", with_audio=True)
+            self.assertEqual(res.stats.unreachable_bits, 0)
+            dec = decode_signal_wav(d / "o.wav", system="3stage", offset=opt.start_len, n_frames=len(frames))
+            cmds = [e.data["cmd"] for e in dec.events if e.kind == "command"]
+            self.assertEqual(cmds, ["S", "A", "1", "2", "1", "E"])
+            lcd = [e.data["text"].strip() for e in dec.events if e.kind == "lcd"]
+            self.assertEqual(lcd, ["3 STAGE", "CUSTOM SHOW OK!!", "INTERMEDIO"])
+            # latch view: CS close turns on at frame 60 and stays (no open pulse)
+            want = [m & ~(1 << 92) | ((1 << 92) if f >= 60 else 0) for f, m in enumerate(frames)]
+            self.assertEqual(dec.frames, want)
+
+
+class TestLastByte(unittest.TestCase):
+    def test_byte_at_the_very_end_survives(self):
+        # the last stop bit needs an edge after it, or the final byte is lost
+        bits = modem.schedule_to_bits(modem.Schedule().send(b"\x31O"))
+        x = np.concatenate(list(modem.render_biphase(bits.bits, 48000)))
+        self.assertEqual([b.value for b in modem.demodulate(x, 48000)], [0x31, ord("O")])

@@ -10,7 +10,8 @@ import sys
 from pathlib import Path
 
 from . import __version__
-from .cards import BOARD_NAMES, NOTES, describe, board_bit
+from . import threestage
+from .cards import NOTES, describe, board_bit
 from .convert import EncodeOptions, decode_signal_wav, show_to_signal_wav
 from .cshw import CshwError, ShowFile
 from .firmware import TEXT_LEN
@@ -80,6 +81,25 @@ def cmd_info(a):
                 used[n] = used.get(n, 0) + 1
             m >>= 1
             n += 1
+    system = a.system
+    if system == "auto":
+        system = "3stage" if Path(a.show).suffix.lower() == ".rshw" else "cyberamic"
+    info(f"bit names: {pink(system)}" + dim("  (--system to change)"))
+    if used and system == "3stage":
+        print(bold("\n  signals in use:"))
+        for sig in sorted(used):
+            o = threestage.BY_BIT.get(sig)
+            if o is None:
+                drawer = f"BD {sig - threestage.BD}" if sig > threestage.BD else f"TD {sig}"
+                print(f"   {sig:4d}  {gold(drawer + ' - not in the 3-Stage map, can not be sent')} "
+                      f"{dim(f'{used[sig]} frames')}")
+                continue
+            print(f"   {sig:4d}  {o.label:62s} {dim(f'{used[sig]} frames')}")
+            if "inferred" in o.name:
+                print(dim("          ↳ not in the PDF; placed by the header's linear wiring (see threestage.py)"))
+            elif o.x in threestage.CURTAIN_X:
+                print(dim("          ↳ curtain: the firmware only takes 'on' and makes a 0.25 s pulse"))
+        return
     if used:
         print(bold("\n  signals in use:"))
         for sig in sorted(used):
@@ -106,13 +126,19 @@ def cmd_extract_audio(a):
 
 def cmd_to_wav(a):
     show = ShowFile.load(a.show)
-    opt = EncodeOptions(mode=a.mode, rom=a.rom, tape_code=a.tape_code, title1=a.title1, title2=a.title2,
-                        end_text=a.end_text, stop_bits=a.stop_bits, drive_dimmer=a.drive_dimmer)
+    three = a.system == "3stage"
+    opt = EncodeOptions(system=a.system, mode=getattr(a, "mode", "r12"), rom=getattr(a, "rom", "1.7"),
+                        tape_code=a.tape_code, title1=a.title1, title2=a.title2,
+                        end_text=a.end_text, stop_bits=a.stop_bits,
+                        drive_dimmer=getattr(a, "drive_dimmer", False))
     out = a.output or str(Path(a.show).with_suffix(""))
     data_ch = {"left": 0, "right": 1}.get(a.data_channel, None)
     if data_ch is None:
         data_ch = int(a.data_channel)
-    info(f"encoding {len(show.frames)} frames for a Cyberstar in {pink(a.mode.upper())} mode")
+    if three:
+        info(f"encoding {len(show.frames)} frames for a {pink('3-Stage')} Cyberstar")
+    else:
+        info(f"encoding {len(show.frames)} frames for a Cyberstar in {pink(a.mode.upper())} mode")
     res = show_to_signal_wav(show, out, opt, sample_rate=a.sample_rate, amplitude=a.amplitude,
                              with_audio=a.with_audio, layout=a.layout, data_channel=data_ch,
                              channels=a.channels, fps=a.fps, warn=warn, info=info)
@@ -127,14 +153,21 @@ def cmd_to_wav(a):
              f"the firmware ties them, so they were sent as ONE output (on if any is on)")
     if st.unreachable_frames:
         warn(f"{st.unreachable_frames} frames ({st.unreachable_bits} output bits) can't be produced exactly"
-             + (" with the CNR light tables - use --mode r12" if a.mode == "cnr" else ""))
+             + (" with the CNR light tables - use --mode r12" if opt.mode == "cnr" and not three else ""))
     if st.unaddressable_frames:
-        warn(f"{st.unaddressable_frames} frames use signals beyond board 8 (> 128) - sync data can't reach those")
+        if three:
+            bits = res.unknown_bits
+            names = ", ".join((f"BD {b - threestage.BD}" if b > threestage.BD else f"TD {b}") for b in sorted(bits))
+            warn(f"{st.unaddressable_frames} frames use bits the 3-Stage map doesn't have ({names}) - skipped")
+        else:
+            warn(f"{st.unaddressable_frames} frames use signals beyond board 8 (> 128) - sync data can't reach those")
     if res.clipped:
         warn(f"{res.clipped} samples clipped (lower --amplitude or the audio)")
     for f in res.files:
         ok(f"wrote {f}")
-    if a.mode == "r12":
+    if three:
+        print(dim("  ✧ curtains go out as one 0.25 s pulse on each rising edge (all the 3-Stage firmware takes)"))
+    elif a.mode == "r12":
         print(dim("  ✧ the controller must be in R12 mode. Its 'D' init setup resets to CNR (LF7C0 = 1 on 1.7);\n"
                   "    the R12/CNR menu flips it back."))
 
@@ -157,14 +190,17 @@ def cmd_to_cshw(a):
     chan = None if a.channel == "auto" else {"left": 0, "right": 1}.get(a.channel, None)
     if a.channel not in ("auto", "left", "right"):
         chan = int(a.channel)
-    res = decode_signal_wav(a.signal, mode=a.mode, rom=a.rom, channel=chan, fps=fps, offset=a.offset,
-                            n_frames=n_frames, movement=a.movement, hysteresis=a.hysteresis, warn=warn)
-    _report_decode(res, a.mode)
+    res = decode_signal_wav(a.signal, mode=getattr(a, "mode", "auto"), rom=getattr(a, "rom", "1.7"),
+                            channel=chan, fps=fps, offset=a.offset, n_frames=n_frames, movement=a.movement,
+                            hysteresis=a.hysteresis, system=a.system, curtains=getattr(a, "curtains", "latch"),
+                            warn=warn)
+    _report_decode(res, getattr(a, "mode", "auto"))
     tpl.frames = res.frames
     if a.audio:
         tpl.audio_wav = Path(a.audio).read_bytes()
         info(f"audio replaced with {a.audio}")
-    out = Path(a.output) if a.output else Path(a.signal).with_name(Path(a.signal).stem + "-converted.cshw")
+    ext = ".rshw" if a.system == "3stage" else ".cshw"
+    out = Path(a.output) if a.output else Path(a.signal).with_name(Path(a.signal).stem + "-converted" + ext)
     tpl.save(out)
     ok(f"wrote {out}  ({len(res.frames)} frames @ {fps:g} fps)")
     if a.events:
@@ -179,8 +215,11 @@ def _report_decode(res, asked_mode):
          (dim(f", {st.carrier_gaps} carrier gaps") if st.carrier_gaps else ""))
     if not res.bytes:
         warn("no sync data found - wrong channel? (try --channel left/right)")
-    mode_note = f" (auto: {res.cnr_evidence} CNR-only codes seen)" if asked_mode == "auto" else ""
-    info(f"mode {pink(res.mode.upper())}{mode_note}")
+    if res.mode == "3stage":
+        info(f"system {pink('3-Stage')}")
+    else:
+        mode_note = f" (auto: {res.cnr_evidence} CNR-only codes seen)" if asked_mode == "auto" else ""
+        info(f"mode {pink(res.mode.upper())}{mode_note}")
     if not res.movement_start_enabled:
         info("found $$S in the data: movement starts disabled until then, like the real controller")
     if res.ignored_while_disabled:
@@ -207,7 +246,8 @@ def cmd_decode(a):
     if a.channel not in ("auto", "left", "right"):
         chan = int(a.channel)
     res = decode_signal_wav(a.signal, mode=a.mode, rom=a.rom, channel=chan, fps=a.fps,
-                            movement=a.movement, hysteresis=a.hysteresis, warn=warn)
+                            movement=a.movement, hysteresis=a.hysteresis, system=a.system,
+                            curtains=a.curtains, warn=warn)
     _report_decode(res, a.mode)
     if a.bytes:
         print(bold("\n  raw bytes:"))
@@ -236,41 +276,63 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--rom", choices=["1.7", "1.6"], default="1.7",
                         help="Cyberstar firmware (only changes one CNR table byte). default 1.7")
 
-    s = sub.add_parser("info", help="show what's inside a .cshw")
+    s = sub.add_parser("info", help="show what's inside a .cshw / .rshw")
     s.add_argument("show")
+    s.add_argument("--system", choices=["auto", "cyberamic", "3stage"], default="auto",
+                   help="which bit names to use (auto: .rshw = 3stage, else cyberamic)")
     s.set_defaults(fn=cmd_info)
 
-    s = sub.add_parser("extract-audio", help="save the .cshw's audio as a .wav")
+    s = sub.add_parser("extract-audio", help="save the showtape's audio as a .wav")
     s.add_argument("show")
     s.add_argument("-o", "--output")
     s.set_defaults(fn=cmd_extract_audio)
 
-    s = sub.add_parser("to-wav", help=".cshw → sync data .wav (to play into the controller)")
-    s.add_argument("show")
-    s.add_argument("-o", "--output", help="output base name (default: next to the .cshw)")
-    s.add_argument("--mode", choices=["r12", "cnr"], default="r12",
-                   help="protocol mode the controller is set to (default r12: every light reachable)")
-    common_fw(s)
-    s.add_argument("--layout", choices=["separate", "inline", "none"], default="separate",
-                   help="separate: show + -start + -end files (default); inline: all in one; none: show only")
-    s.add_argument("--with-audio", action="store_true", help="put the show audio on the other channel")
-    s.add_argument("--channels", type=int, default=2)
-    s.add_argument("--data-channel", default="left", help="left/right/<index> (default left)")
-    s.add_argument("--sample-rate", type=int, help="default 48000 (or the audio's rate with --with-audio)")
-    s.add_argument("--amplitude", type=float, default=0.25, help="data level, 0-1 (default 0.25)")
-    s.add_argument("--fps", type=float, help="override the file's frame rate")
-    s.add_argument("--stop-bits", type=int, choices=[1, 2], default=1)
-    s.add_argument("--tape-code", default="A900", help="command sent before $$S ('' = none). default A900")
-    s.add_argument("--title1", default="CEC CUSTOM", help=f"LCD line 1 at start (max {TEXT_LEN} chars)")
-    s.add_argument("--title2", default="SHOW", help=f"LCD line 2 at start (max {TEXT_LEN} chars)")
-    s.add_argument("--end-text", default="INTERMEDIO", help="LCD line 1 at the end")
-    s.add_argument("--drive-dimmer", action="store_true",
-                   help="let the show control Helen.Dimmer (normally $$S/$$E own it)")
-    s.set_defaults(fn=cmd_to_wav)
+    def to_wav_opts(sp, three: bool):
+        ext = ".rshw" if three else ".cshw"
+        tl = threestage.TEXT_LEN if three else TEXT_LEN
+        sp.add_argument("show")
+        sp.add_argument("-o", "--output", help=f"output base name (default: next to the {ext})")
+        if not three:
+            sp.add_argument("--mode", choices=["r12", "cnr"], default="r12",
+                            help="protocol mode the controller is set to (default r12: every light reachable)")
+            common_fw(sp)
+        sp.add_argument("--layout", choices=["separate", "inline", "none"], default="separate",
+                        help="separate: show + -start + -end files (default); inline: all in one; none: show only")
+        sp.add_argument("--with-audio", action="store_true", help="put the show audio on the other channel")
+        sp.add_argument("--channels", type=int, default=2)
+        sp.add_argument("--data-channel", default="left", help="left/right/<index> (default left)")
+        sp.add_argument("--sample-rate", type=int, help="default 48000 (or the audio's rate with --with-audio)")
+        sp.add_argument("--amplitude", type=float, default=0.25, help="data level, 0-1 (default 0.25)")
+        sp.add_argument("--fps", type=float, help="override the file's frame rate")
+        sp.add_argument("--stop-bits", type=int, choices=[1, 2], default=1)
+        if three:
+            sp.add_argument("--tape-code", default="A900",
+                            help="sent after $$S as $$A + 900 (the tape check takes 9xx as always valid)")
+        else:
+            sp.add_argument("--tape-code", default="A900", help="command sent before $$S ('' = none). default A900")
+        sp.add_argument("--title1", default="CEC CUSTOM", help=f"LCD line 1 at start (max {tl} chars)")
+        sp.add_argument("--title2", default="SHOW", help=f"LCD line 2 at start (max {tl} chars)")
+        sp.add_argument("--end-text", default="INTERMEDIO", help="LCD line 1 at the end")
+        if not three:
+            sp.add_argument("--drive-dimmer", action="store_true",
+                            help="let the show control Helen.Dimmer (normally $$S/$$E own it)")
+        sp.set_defaults(fn=cmd_to_wav, system="3stage" if three else "cyberamic")
 
-    def decode_opts(sp):
-        sp.add_argument("--mode", choices=["auto", "r12", "cnr"], default="auto")
-        common_fw(sp)
+    to_wav_opts(sub.add_parser("to-wav", help="Cyberamic: .cshw → sync data .wav"), False)
+    to_wav_opts(sub.add_parser("rshw-to-wav", help="3-Stage: .rshw → 3-Stage Cyberstar sync data .wav"), True)
+
+    def decode_opts(sp, three: bool | None):
+        """three: True = 3-Stage only, False = Cyberamic only, None = --system choice"""
+        if three is None:
+            sp.add_argument("--system", choices=["cyberamic", "3stage"], default="cyberamic")
+        if three is not True:
+            sp.add_argument("--mode", choices=["auto", "r12", "cnr"], default="auto",
+                            help="Cyberamic protocol mode (ignored for 3stage)")
+            common_fw(sp)
+        if three is not False:
+            sp.add_argument("--curtains", choices=["latch", "pulse"], default="latch",
+                            help="3-Stage curtains: latch = open/close bits stay on until the opposite "
+                                 "pulse (like the .rshw does it); pulse = the real 0.25 s pulse")
         sp.add_argument("--channel", default="auto", help="auto/left/right/<index>")
         sp.add_argument("--movement", choices=["auto", "on", "off"], default="auto",
                         help="movement enabled at the start? auto = off only if the data has a $$S")
@@ -278,22 +340,26 @@ def build_parser() -> argparse.ArgumentParser:
                         help="comparator window as a fraction of the peak level (default 0.15)")
         sp.add_argument("--events", help="write LCD text + commands to this .json")
 
-    s = sub.add_parser("to-cshw", help="sync data .wav → .cshw (needs a template .cshw)")
-    s.add_argument("signal")
-    s.add_argument("-t", "--template", required=True, help=".cshw to take the audio + metadata from")
-    s.add_argument("-o", "--output")
-    s.add_argument("--audio", help="replace the audio with this .wav")
-    s.add_argument("--fps", type=float, help="override the template's frame rate")
-    s.add_argument("--frames", type=int, help="number of frames (default: audio length)")
-    s.add_argument("--offset", type=float, default=0.0, help="seconds of signal before the show's t=0")
-    decode_opts(s)
-    s.set_defaults(fn=cmd_to_cshw)
+    def to_show_opts(sp, three: bool):
+        ext = ".rshw" if three else ".cshw"
+        sp.add_argument("signal")
+        sp.add_argument("-t", "--template", required=True, help=f"{ext} to take the audio + metadata from")
+        sp.add_argument("-o", "--output")
+        sp.add_argument("--audio", help="replace the audio with this .wav")
+        sp.add_argument("--fps", type=float, help="override the template's frame rate")
+        sp.add_argument("--frames", type=int, help="number of frames (default: audio length)")
+        sp.add_argument("--offset", type=float, default=0.0, help="seconds of signal before the show's t=0")
+        decode_opts(sp, three)
+        sp.set_defaults(fn=cmd_to_cshw, system="3stage" if three else "cyberamic")
+
+    to_show_opts(sub.add_parser("to-cshw", help="Cyberamic: sync data .wav → .cshw (needs a template)"), False)
+    to_show_opts(sub.add_parser("wav-to-rshw", help="3-Stage: sync data .wav → .rshw (needs a template)"), True)
 
     s = sub.add_parser("decode", help="just decode a sync data .wav and show what's in it")
     s.add_argument("signal")
     s.add_argument("--fps", type=float, default=60.0)
     s.add_argument("--bytes", action="store_true", help="dump the raw bytes too")
-    decode_opts(s)
+    decode_opts(s, None)
     s.set_defaults(fn=cmd_decode)
     return p
 

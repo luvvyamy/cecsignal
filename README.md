@@ -1,6 +1,10 @@
 # cecsignal ✨
 
-Converts **RR Engine `.cshw` showtapes ⇄ Cyberamic / Cyberstar sync-data audio**, in Python.
+Converts **RR Engine showtapes ⇄ Cyberstar sync-data audio**, in Python:
+
+* **Cyberamic** (`.cshw` ⇄ 68HC11 Cyberstar 1.6/1.7): `to-wav` / `to-cshw`
+* **3-Stage** (`.rshw` ⇄ 6502 3-Stage Cyberstar "3.9 RAND"): `rshw-to-wav` / `wav-to-rshw`.
+  It's a separate mode with its own emulator, so the Cyberamic code is untouched.
 
 A rewrite of [luvvyamy/CECSignalTools](https://github.com/luvvyamy/CECSignalTools). The protocol
 rules come from [palazzol/CyberamicControlCenter](https://github.com/palazzol/CyberamicControlCenter),
@@ -41,6 +45,12 @@ cecsig to-cshw SIGNAL.wav -t SHOW.cshw --audio NEW_AUDIO.wav --events lcd.json
 cecsig decode CAPTURE.wav --bytes
 
 cecsig extract-audio SHOW.cshw
+
+# 3-Stage
+cecsig info SHOW.rshw                            # bit names from the 3-Stage map
+cecsig rshw-to-wav SHOW.rshw --with-audio        # SHOW.wav + -start + -end
+cecsig wav-to-rshw SIGNAL.wav -t SHOW.rshw -o OUT.rshw
+cecsig decode CAPTURE.wav --system 3stage
 ```
 
 Useful flags: `--mode r12|cnr` (`auto` when decoding), `--rom 1.6|1.7`, `--channel auto|left|right`,
@@ -126,10 +136,53 @@ stub (`[L9D18]`).
 * `.cshw` writing spliced the old file's bytes up to the first `"RIFF"`. Now the NRBF record graph is edited
   directly: class/assembly names, metadata and anything else in the file stay as they were, byte-for-byte.
 
+## 3-Stage mode
+
+From the PDF "CEC 3 Stage Cyberstar ASCII values" and a disassembly of the EPROM `3-stage_3.9_RAND_27C256.BIN`
+(65C02, "(c) 2005 db"). Addresses like `[$C60B]` point into it. Everything lives in `cecsignal/threestage.py`.
+
+**Same as Cyberamic:** line code, 8 bytes per frame, and the parser `[$C2A8]`. That covers `$`/`%` escapes,
+a command after ≥ 2 escapes, movement gating, board byte `0x30–0x3F`, and channel byte `0x40–0x5F`.
+
+**Different:**
+
+* **32 outputs per header.** The pair `(board, chan)` lands on output `X = ((board-0x30) & 0xFE)·16 + (0x5F - chan)`
+  `[$C60B]`. Headers 1–4 are the top drawer (RR bits `TD 1–96`) and 5–8 the bottom (`BD` = 150 + bit). The refresher
+  `[$C2FA]` drives both drawers from one 128-entry table. The map was checked against the EPROM's diagnostics menu
+  names (Chuck mouth = `X 10`, Helen mouth = `X B2`, …).
+* **No tied outputs, no R12/CNR, no light tables.** Every output is one board/channel pair.
+* **Curtains** (header 1 `R`–`W`) are pulses. "On" starts a 30-tick timer (120 ticks/s, so **0.25 s**), and "off" is
+  ignored `[$C62E]`. The `.rshw` holds them as levels (CS Close is on for an hour in the April 2014 show), so
+  the encoder sends one pulse on each **rising edge**. When decoding, `--curtains latch` (default) keeps a curtain bit on
+  until the opposite curtain is pulsed, like the `.rshw` does. `--curtains pulse` shows the real 0.25 s.
+* **Commands are different.** `M`, `X` and `V` turn movement **on**, and `E`/`Z` turn it off. All of them clear every output.
+  `A` is not a command on its own. `$$S` runs a tape check `[$E1A1]`: it waits up to 30 s for `$$A` (or `$$K`)
+  plus 3 code bytes. A code starting with `9` always passes, and anything else only prints "Invalid tape #". So the
+  start is `$$S`, then `$$A`, then `900`. On 1.7 Cyberamic, `$$A900` is sent before `$$S`.
+* **LCD text is 16 characters**, and when it's done the firmware turns **movement on** whatever it was before
+  `[$D02B]`. So the end sequence is text first, then `$$E`. A Cyberamic-style `$$E $$M` would leave a 3-Stage moving.
+
+**Notes on the map:**
+
+* The PDF's Pasqually Spot channel `/` is a typo. `/` (0x2F) is below 0x30 and gets ignored. It's `\`, which is
+  diagnostics entry `X 03`, between Munch and PizzaCam spot.
+* Not in the PDF but used by the real April 2014 show. These are placed by each header's linear wiring
+  (`bit = channel index + 17` on header 2, etc.):
+  * `TD 40` = header 2 `H`, Props Dual Pressure (diagnostics `X 37`)
+  * `TD 36`/`TD 37` = header 2 `L`/`K` (no name)
+  * `TD 48` = header 3 `P`, PizzaCam Hands (diagnostics `X 4F`)
+* With those, every bit the April 2014 `.rshw` uses has a header/channel.
+
+**Real-show check (April 2014, 2 h 34 min):** encode → WAV → decode gives back all 370,768 movement and light
+changes. 2.3 % arrive one frame (16.7 ms) late because the line only fits 8 bytes per frame, and 4 one-frame
+light blips are merged away. It takes about 30 s each way.
+
 ## Things this does NOT model
 
 * The random-motion engine (it starts after 12 s without sync data, if enabled in NVRAM) and the board-8 bits
   that `L9C51` sets from the random-enable config.
+* 3-Stage: the tape-code check itself (only "9xx passes" is modelled), and what `B`/`D`/`R`/`L`/`W`
+  do on the panel/VCR side. They are reported as events.
 * What `B`/`J`/`W`/`Z` do beyond the outputs listed above (it depends on the front panel). They are reported as
   events.
 * How long the main loop takes to notice a command (assumed instant). To be safe, the encoder leaves 50 ms

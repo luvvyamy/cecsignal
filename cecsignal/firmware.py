@@ -434,10 +434,10 @@ class Encoder:
 # text / command helpers for the encoder
 # ---------------------------------------------------------------------------
 
-def sanitize_text(text: str, warn=None) -> bytes:
+def sanitize_text(text: str, warn=None, max_len: int = TEXT_LEN) -> bytes:
     """LCD text the firmware will show exactly: printable ASCII, no '$'
     (ends the text) and no '%' (counts as an escape and can turn the
-    next byte into a command), at most 14 characters."""
+    next byte into a command), at most `max_len` characters (14 on Cyberamic)."""
     out = bytearray()
     for ch in text:
         o = ord(ch)
@@ -446,8 +446,8 @@ def sanitize_text(text: str, warn=None) -> bytes:
                 warn(f"LCD text {text!r}: replaced {ch!r} with a space")
             o = 0x20
         out.append(o)
-    if len(out) > TEXT_LEN:
+    if len(out) > max_len:
         if warn:
-            warn(f"LCD text {text!r} is {len(out)} chars; the firmware shows only {TEXT_LEN} - truncating")
-        out = out[:TEXT_LEN]
+            warn(f"LCD text {text!r} is {len(out)} chars; the firmware shows only {max_len} - truncating")
+        out = out[:max_len]
     return bytes(out)
