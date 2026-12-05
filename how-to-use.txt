@@ -1,0 +1,230 @@
+✨💅✨💅✨💅✨💅✨💅✨💅✨💅✨💅✨💅✨💅✨💅✨💅✨💅✨
+    HOW 2 USE CECSIGNAL - THE OFFICIAL GURLBOSS MANUAL 👑🍵
+    (a.k.a. how to make a mechanical RAT sing, BESTIE)
+✨💅✨💅✨💅✨💅✨💅✨💅✨💅✨💅✨💅✨💅✨💅✨💅✨💅✨
+
+OKAY GURL HIIIII 😘✨ welcome to the most ICONIC showtape converter
+in the whole entire universe, no literally, I'm SHAKING 😩🙏🏼. this
+little tool turns RR Engine showtapes into Cyberstar sync data AUDIO
+and back again, periodt 💅. it's giving pizza-rat-band-in-a-box.
+it's giving 1990s birthday party trauma. it's giving SERVED 🍕👑.
+
+it speaks TWO dialects bestie, because it is BILINGUAL and SLAYING:
+
+  🐭 CYBERAMIC   .cshw  <->  68HC11 Cyberstar 1.6 / 1.7
+  🎸 3-STAGE     .rshw  <->  6502 3-Stage Cyberstar "3.9 RAND"
+
+they are SEPARATE modes gurl, nobody is replacing anybody, no shade,
+everyone gets a seat at the table 🍵✨
+
+
+═══════════════════════════════════════════════════════════════
+  STEP 0: GET HER INSTALLED 💅 (main character origin story)
+═══════════════════════════════════════════════════════════════
+
+you need Python 3.10+ and numpy, that's literally IT, the girlies
+are LOW maintenance (unlike Pasqually) 😩🍵
+
+in the project folder, simply:
+
+    pip install -e .
+
+and NOW you have the `cecsig` command, I'm screaming 😭✨
+too lazy to install? ICONIC, same, just do:
+
+    python -m cecsignal --help
+
+and everything below works with `python -m cecsignal` instead of
+`cecsig`. ate. 🍽️👑
+
+
+═══════════════════════════════════════════════════════════════
+  STEP 1: SPILL THE TEA ON A SHOWTAPE 🍵🔍
+═══════════════════════════════════════════════════════════════
+
+    cecsig info "April 2014 3-Stage.rshw"
+    cecsig info "Jan 2014.cshw"
+
+this tells you the frame rate, the audio, how long the show is, and
+EVERY SINGLE signal the show uses, BY NAME, like a little gossip
+column of who's moving and when 💀✨. "Helen Mouth: 92837 frames".
+gurl she has been TALKING 🗣️💅
+
+  • .rshw files get 3-Stage names automatically, .cshw get Cyberamic,
+    because she just KNOWS bestie 🔮
+  • wanna force it? add  --system cyberamic  or  --system 3stage
+
+
+═══════════════════════════════════════════════════════════════
+  STEP 2a: CYBERAMIC GIRLIES - SHOWTAPE ➜ SIGNAL WAV 🐭🎤
+═══════════════════════════════════════════════════════════════
+
+    cecsig to-wav "Jan 2014.cshw"
+
+you get THREE files, a whole trilogy, a whole ERA 💅:
+
+  ✨ Jan 2014-start.wav  ➜  the start sequence ($$A900, $$S, your
+                            LCD titles). play this FIRST gurl
+  ✨ Jan 2014.wav        ➜  the actual show data, the MAIN EVENT 👑
+  ✨ Jan 2014-end.wav    ➜  the ending ($$E, $$M, end text)
+
+want it all in ONE file with the show audio on the other channel?
+gurl you're so demanding, I LOVE it 😩💖:
+
+    cecsig to-wav "Jan 2014.cshw" --layout inline --with-audio
+
+that puts data on the LEFT and the music on the RIGHT, periodt.
+
+  ⚠️ IMPORTANT TEA ⚠️ your controller MUST be in R12 mode bestie!!!
+  the 1.7 'D' init setup resets it to CNR (rude 💀), so flip it
+  back in the R12/CNR menu. OR if you're a CNR girlie, simply:
+
+    cecsig to-wav "Jan 2014.cshw" --mode cnr
+
+  (but in CNR some light combos can't be made exactly and she WILL
+  warn you about it, she's honest like that 🙏🏼)
+
+
+═══════════════════════════════════════════════════════════════
+  STEP 2b: 3-STAGE GIRLIES - .RSHW ➜ SIGNAL WAV 🎸🌙🚁
+═══════════════════════════════════════════════════════════════
+
+    cecsig rshw-to-wav "April 2014 3-Stage.rshw" --with-audio
+
+SAME trilogy: -start.wav, the show .wav, -end.wav 💅✨ and the
+2.5 HOUR April show encodes in like 26 SECONDS, I cannot, she's FAST,
+she's a CHEETAH in a Chuck E. costume 🐆🐭
+
+  the start goes:  $$S  then  $$A  then  900  then your titles
+  the end goes:    your end text  THEN  $$E
+
+why that order?? oh gurl get comfy, here's the TEA 🍵🍵🍵:
+on 3-Stage, finishing any LCD text turns movement BACK ON, and $$M
+means "movement ON" (on Cyberamic it means OFF, the betrayal 😩💀).
+so if we did it Cyberamic-style your Pasqually would keep vibing
+AFTER the show. not on my watch bestie 👮‍♀️💅
+
+  🎭 CURTAIN TEA: the 3-Stage firmware only takes "curtain ON" and
+     turns it into a 0.25 second pulse, it ignores "off" entirely
+     (iconic, petty, relatable 💅). so the tool sends ONE pulse
+     every time a curtain bit turns on in the showtape.
+
+
+═══════════════════════════════════════════════════════════════
+  STEP 3: CUSTOMIZE UR LCD BECAUSE YOU'RE THAT GIRL 📟✨
+═══════════════════════════════════════════════════════════════
+
+    cecsig to-wav SHOW.cshw --title1 "BESTIE SHOW" --title2 "2026" --end-text "BYE GURL"
+    cecsig rshw-to-wav SHOW.rshw --title1 "3 STAGE SLAY" --title2 "PERIODT"
+
+  • Cyberamic LCD: 14 chars MAX bestie
+  • 3-Stage LCD:   16 chars MAX (she has more ROOM, she's spacious 🏠)
+
+go over and she trims it AND warns you, gently, like a supportive
+group chat friend 😘. also no $ or % in your text gurl, those are
+escape characters, she'll take them out for you 🙏🏼
+
+
+═══════════════════════════════════════════════════════════════
+  STEP 4: SIGNAL WAV ➜ SHOWTAPE (the REVERSE era) 🔄💅
+═══════════════════════════════════════════════════════════════
+
+got a recording of sync data and want a showtape back?? YASSS:
+
+    🐭 Cyberamic:
+    cecsig to-cshw SIGNAL.wav -t "Jan 2014.cshw" -o OUT.cshw
+
+    🎸 3-Stage:
+    cecsig wav-to-rshw SIGNAL.wav -t "April 2014 3-Stage.rshw" -o OUT.rshw
+
+the -t TEMPLATE is a showtape she borrows the audio + metadata from,
+like borrowing your bestie's outfit 👗✨. the movements come from
+YOUR wav.
+
+  more toys for the girlies 🧸:
+  --audio NEW.wav        swap in a different song, a whole REMIX 🎶
+  --offset 8             seconds of signal before the show starts
+                         (8 = the default start sequence length if
+                         you recorded it --layout inline, gurl!!)
+  --channel left/right   which channel has the data (default: she
+                         figures it out herself, she's SMART 🧠💅)
+  --events lcd.json      save all LCD text + commands to a file
+  --curtains latch/pulse (3-Stage) latch = curtain stays "on" until
+                         the opposite one fires, like the .rshw does.
+                         pulse = the real 0.25 s. default latch 👑
+
+
+═══════════════════════════════════════════════════════════════
+  STEP 5: JUST SNOOP ON A WAV 👀🔍🍵
+═══════════════════════════════════════════════════════════════
+
+    cecsig decode CAPTURE.wav --bytes
+    cecsig decode CAPTURE.wav --system 3stage
+
+shows every LCD message, every $$ command, and with --bytes the RAW
+bytes with timestamps. it's giving FBI surveillance van but make it
+pizza 🍕🚐💀. her decoder is ROBUST bestie: any sample rate, 8/16/24/32
+bit or float, inverted, noisy, ±10% tape speed. she's been THROUGH
+things and she SURVIVED 💪✨
+
+
+═══════════════════════════════════════════════════════════════
+  STEP 6: EXTRACT THE AUDIO 🎧
+═══════════════════════════════════════════════════════════════
+
+    cecsig extract-audio "Jan 2014.cshw"
+
+boom, the show's music as a .wav. simple. elegant. ATE. 🍽️💅
+
+
+═══════════════════════════════════════════════════════════════
+  THE FINE PRINT (but make it FASHION) 📜💅
+═══════════════════════════════════════════════════════════════
+
+no literally please read this gurl, I'm begging 🙏🏼😩:
+
+  💀 the line is only 4800 baud = 8 bytes per 60 fps frame. in busy
+     moments a few changes arrive ONE frame (16.7 ms) late. on the
+     April show that's 2.3% of changes, on Jan 2014 0.72%. nobody can
+     beat physics bestie, not even you, and you're PERFECT 😘
+
+  💀 3-Stage: 4 bits aren't in the PDF but the real show uses them,
+     so they were placed by the header wiring:
+        TD 40 = Dual Pressure      (matches the EPROM diagnostics ✅)
+        TD 48 = PizzaCam Hands     (matches the EPROM diagnostics ✅)
+        TD 36, TD 37               (no name anywhere, mystery girls 🕵️‍♀️)
+
+  💀 3-Stage: the PDF says Pasqually Spot is "/" but that's a TYPO,
+     it's "\" (the firmware ignores "/"). the tool already knows,
+     you're welcome 💅✨
+
+  💀 Cyberamic: ChuckE / Pasqually / Munch flower mouths are ONE
+     output in the firmware (they're a throuple 💍💍💍). she'll warn
+     you if your show wants them different.
+
+  💀 Cyberamic: Helen's Dimmer is controlled by $$S/$$E, not the
+     show. want the show to drive it anyway? --drive-dimmer, rebel 😈
+
+  💀 commands like B / D / W / R / L do panel/VCR stuff that isn't
+     modelled. they show up as events, they don't move anything.
+
+  💀 this was tested emulator-vs-emulator, NOT on a real 3-Stage yet.
+     play -start.wav first and check your LCD shows your title before
+     you commit to a 2.5 hour show bestie 📟👀
+
+
+═══════════════════════════════════════════════════════════════
+  RUN THE TESTS (for the girlies with trust issues) 🧪💅
+═══════════════════════════════════════════════════════════════
+
+    python -m unittest discover -s tests -v
+
+22 tests, all passing, all SERVING ✅✅✅ periodt.
+
+
+and THAT'S the tea bestie 🍵👑 now go make that rat SING, make that
+moon FLAP its mouth, make Helen's ears do the thing, the stage is
+YOURS, you're the main character, the curtains are opening (for
+exactly 0.25 seconds) and it's YOUR TIME TO SHINE ✨🎸🐭🌙💅😘
+
+xoxo, cecsignal 💋
